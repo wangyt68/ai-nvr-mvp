@@ -1,0 +1,11 @@
+[Unit]
+Description=AI-NVR daily backup timer (02:15 local, Persistent, 14-day retention via ai-nvr-backup.service)
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+RandomizedDelaySec=300
+Persistent=true
+Unit=ai-nvr-backup.service
+
+[Install]
+WantedBy=timers.target

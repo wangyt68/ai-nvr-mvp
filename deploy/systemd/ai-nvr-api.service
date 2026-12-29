@@ -1,0 +1,42 @@
+[Unit]
+Description=AI-NVR API (Tool Gateway / RBAC / Audit)
+After=network-online.target ai-nvr-media.service
+Wants=network-online.target
+PartOf=ai-nvr.target
+
+[Service]
+Type=simple
+User=ai-nvr
+Group=ai-nvr
+EnvironmentFile=/etc/ai-nvr/ai-nvr.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/ai-nvr/backend
+Environment=NVR_DB=/var/lib/ai-nvr/db/nvr.db
+Environment=NVR_MEDIA_DIR=/var/lib/ai-nvr/media
+Environment=NVR_AUDIT_HMAC_KEY_FILE=/etc/ai-nvr/audit_hmac.key
+Environment=NVR_AUDIT_ANCHOR_DIR=/var/lib/ai-nvr/audit_anchors
+WorkingDirectory=/opt/ai-nvr/backend
+ExecStart=/opt/ai-nvr/venv/bin/python -m uvicorn nvr_api.main:app --host 127.0.0.1 --port 8000 --workers 1 --timeout-graceful-shutdown 10
+Restart=always
+RestartSec=2
+Nice=-2
+CPUWeight=200
+MemoryHigh=1G
+MemoryMax=2G
+
+# 加固：仅允许写数据库目录、审计锚点目录、备份与日志；不写媒体目录
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/ai-nvr/db /var/lib/ai-nvr/audit_anchors /var/lib/ai-nvr/backups /var/log/ai-nvr
+ReadOnlyPaths=/etc/ai-nvr
+StandardOutput=append:/var/log/ai-nvr/api.log
+StandardError=append:/var/log/ai-nvr/api.log
+
+[Install]
+WantedBy=multi-user.target

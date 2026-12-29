@@ -1,0 +1,7 @@
+[Unit]
+Description=AI-NVR three-process stack (media + api + ai)
+Wants=ai-nvr-media.service ai-nvr-api.service ai-nvr-ai.service
+After=ai-nvr-media.service ai-nvr-api.service ai-nvr-ai.service
+
+[Install]
+WantedBy=multi-user.target

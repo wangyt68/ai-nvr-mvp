@@ -1,0 +1,31 @@
+[Unit]
+Description=AI-NVR daily SQLite backup (WAL online backup + integrity check + 14-day retention)
+After=ai-nvr-media.service
+Wants=ai-nvr-media.service
+
+[Service]
+Type=oneshot
+User=ai-nvr
+Group=ai-nvr
+EnvironmentFile=/etc/ai-nvr/ai-nvr.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHON=/opt/ai-nvr/venv/bin/python
+Environment=NVR_DB=/var/lib/ai-nvr/db/nvr.db
+Environment=NVR_BACKUP_DIR=/var/lib/ai-nvr/backups
+# 保留周期：14 天。backup.sh 仅在显式设置该变量时清理本目录下超过 14 天的 nvr_*.db，
+# 不触碰 *.pre-restore.* 安全副本、临时文件与其他目录。
+Environment=NVR_BACKUP_RETENTION_DAYS=14
+WorkingDirectory=/opt/ai-nvr
+ExecStart=/bin/bash /opt/ai-nvr/scripts/backup.sh
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/ai-nvr/backups /var/lib/ai-nvr/db /var/log/ai-nvr
+ReadOnlyPaths=/etc/ai-nvr /opt/ai-nvr
+StandardOutput=append:/var/log/ai-nvr/backup.log
+StandardError=append:/var/log/ai-nvr/backup.log

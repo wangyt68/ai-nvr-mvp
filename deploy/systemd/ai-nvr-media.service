@@ -1,0 +1,43 @@
+[Unit]
+Description=AI-NVR media daemon (recording / preview / playback main link)
+After=network-online.target
+Wants=network-online.target
+PartOf=ai-nvr.target
+
+[Service]
+Type=simple
+User=ai-nvr
+Group=ai-nvr
+EnvironmentFile=/etc/ai-nvr/ai-nvr.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/ai-nvr/backend
+Environment=NVR_DB=/var/lib/ai-nvr/db/nvr.db
+Environment=NVR_MEDIA_DIR=/var/lib/ai-nvr/media
+WorkingDirectory=/opt/ai-nvr/backend
+ExecStart=/opt/ai-nvr/venv/bin/python -m uvicorn media_daemon.main:app --host 127.0.0.1 --port 8001 --workers 1 --timeout-graceful-shutdown 10
+Restart=always
+RestartSec=2
+# 录像主链路优先级：AI 进程异常或过载不得拖垮录像/预览
+Nice=-5
+CPUWeight=300
+MemoryHigh=2G
+MemoryMax=4G
+OOMScoreAdjust=-800
+LimitNOFILE=65536
+
+# 加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/ai-nvr/media /var/lib/ai-nvr/db /var/log/ai-nvr
+RuntimeDirectory=ai-nvr-media
+StandardOutput=append:/var/log/ai-nvr/media.log
+StandardError=append:/var/log/ai-nvr/media.log
+
+[Install]
+WantedBy=multi-user.target

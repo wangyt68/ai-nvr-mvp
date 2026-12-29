@@ -1,0 +1,42 @@
+[Unit]
+Description=AI-NVR AI agent (LLM parsing / QA / summaries; kill-safe sidecar)
+After=network-online.target ai-nvr-api.service
+Wants=network-online.target
+PartOf=ai-nvr.target
+
+[Service]
+Type=simple
+User=ai-nvr
+Group=ai-nvr
+EnvironmentFile=/etc/ai-nvr/ai-nvr.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/opt/ai-nvr/backend
+Environment=NVR_API_URL=http://127.0.0.1:8000
+Environment=NVR_AI_URL=http://127.0.0.1:8002
+WorkingDirectory=/opt/ai-nvr/backend
+ExecStart=/opt/ai-nvr/venv/bin/python -m uvicorn ai_agent.main:app --host 127.0.0.1 --port 8002 --workers 1 --timeout-graceful-shutdown 5
+Restart=always
+RestartSec=2
+# AI 是旁路：资源受限 + 低优先级；被 kill 不得影响录像/预览/审计
+Nice=10
+CPUQuota=150%
+MemoryHigh=512M
+MemoryMax=1G
+OOMScoreAdjust=500
+
+# 加固：AI 进程不可读写数据库、媒体目录与审计密钥
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+InaccessiblePaths=/var/lib/ai-nvr /etc/ai-nvr
+ReadWritePaths=/var/log/ai-nvr
+StandardOutput=append:/var/log/ai-nvr/ai.log
+StandardError=append:/var/log/ai-nvr/ai.log
+
+[Install]
+WantedBy=multi-user.target

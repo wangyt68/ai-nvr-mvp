@@ -1,0 +1,22 @@
+# nvr-media.service — 录像主链路（最高优先级，架构铁律：不依赖 AI）
+[Unit]
+Description=AI-NVR Media Daemon (recording main path, highest priority)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nvr-media
+Group=nvr
+WorkingDirectory=/opt/ai-nvr/project/backend
+EnvironmentFile=/opt/ai-nvr/project/.env
+ExecStart=/opt/ai-nvr/.venv/bin/uvicorn media_daemon.main:app --host 127.0.0.1 --port 8001
+Restart=always
+RestartSec=2
+# OS 级资源隔离：录像主链路最高优先级（MVP-02 §2.5）
+CPUWeight=800
+IOWeight=800
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
