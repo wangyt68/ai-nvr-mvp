@@ -10,16 +10,22 @@ from collections.abc import Iterator
 
 from media_daemon import config
 from media_daemon.device_access.base import ChannelState
+from media_daemon.device_access.mock_source import mock_video_input
 
 
 def build_flv_command(channel: ChannelState, *, mock: bool = False) -> list[str]:
     """构造输出 FLV 到 stdout 的 ffmpeg 命令。"""
     if mock or not channel.sub_stream_url:
-        # 模拟子码流：直接从 lavfi 生成 H.264 FLV
+        # 模拟子码流：优先真实视频素材循环，缺失时回退 lavfi testsrc2
+        video_input = mock_video_input(channel.channel_id)
+        if video_input is None:
+            video_input = [
+                "-re", "-f", "lavfi", "-i",
+                f"testsrc2=size={config.MOCK_VIDEO_SIZE}:rate={config.MOCK_FPS}",
+            ]
         cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-re",
-            "-f", "lavfi", "-i",
-            f"testsrc2=size={config.MOCK_VIDEO_SIZE}:rate={config.MOCK_FPS}",
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+            *video_input,
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
             "-pix_fmt", "yuv420p", "-g", "30",
             "-f", "flv", "pipe:1",

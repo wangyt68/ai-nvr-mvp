@@ -6,22 +6,44 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 from typing import Any
 
 from media_daemon import config
 from media_daemon.device_access.base import DeviceSource
 
 
+def mock_video_input(channel_id: int | None = None, *, fps: int | None = None) -> list[str] | None:
+    """模拟真实视频素材的 ffmpeg 输入参数组；素材不存在时返回 None，由调用方回退 testsrc2。
+
+    `-re` 与 `-stream_loop -1` 均置于 `-i` 之前，按素材原生帧率实时循环，
+    避免 100x 超速产流写满磁盘；`-ss` 置于 `-i` 前做快速定位，按通道错峰
+    （(channel_id - 1) * 7 秒）让多路模拟画面不同步。fps 仅为兼容签名保留，
+    素材以原生帧率回放。
+    """
+    path = Path(config.MOCK_VIDEO_FILE)
+    if not path.is_file():
+        return None
+    offset = max(0, (int(channel_id or 1) - 1) * 7)
+    return ["-re", "-stream_loop", "-1", "-ss", str(offset), "-i", str(path)]
+
+
 def build_mock_ffmpeg_cmd(
     *, size: str | None = None, fps: int | None = None,
     duration_sec: float | None = None, realtime: bool = False,
+    channel_id: int | None = None,
 ) -> list[str]:
-    """生成模拟 IPC 的 ffmpeg 命令：testsrc2 + sine -> H.264/AAC MPEG-TS stdout。"""
+    """生成模拟 IPC 的 ffmpeg 命令：真实视频素材循环（缺失回退 testsrc2）+ sine -> H.264/AAC MPEG-TS stdout。"""
     re_flag = ["-re"] if realtime else []  # 常驻模拟按真实时间产流，否则 lavfi 会 100x 超速写满磁盘
+    video_input = mock_video_input(channel_id, fps=fps)
+    if video_input is None:
+        video_input = [
+            *re_flag, "-f", "lavfi", "-i",
+            f"testsrc2=size={size or config.MOCK_VIDEO_SIZE}:rate={fps or config.MOCK_FPS}",
+        ]
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-        *re_flag, "-f", "lavfi", "-i",
-        f"testsrc2=size={size or config.MOCK_VIDEO_SIZE}:rate={fps or config.MOCK_FPS}",
+        *video_input,
         *re_flag, "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000",
         "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
         "-pix_fmt", "yuv420p", "-g", "30", "-x264-params", "keyint=30:min-keyint=30:scenecut=0",
@@ -58,7 +80,8 @@ class MockStreamProducer:
     def start(self) -> DeviceSource:
         if self._proc is not None and self._proc.poll() is None:
             return _PipeDeviceSource(self._proc.stdout)
-        cmd = build_mock_ffmpeg_cmd(size=self.size, fps=self.fps, realtime=True)
+        cmd = build_mock_ffmpeg_cmd(size=self.size, fps=self.fps, realtime=True,
+                                    channel_id=self.channel_id)
         self._proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
         )

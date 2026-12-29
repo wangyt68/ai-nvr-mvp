@@ -28,9 +28,12 @@ WARNING_FREE_RATIO = float(os.environ.get("NVR_STORAGE_WARNING_RATIO", "0.10"))
 # 默认估算码率（kbps/路，仅无历史分片时用于剩余可录时长估算）
 DEFAULT_BITRATE_KBPS = float(os.environ.get("NVR_DEFAULT_BITRATE_KBPS", "1024"))
 
-# 模拟源参数（dev/test 用；ffmpeg lavfi testsrc2 + sine）
+# 模拟源参数（dev/test 用；优先真实视频素材循环，缺失时回退 ffmpeg lavfi testsrc2 + sine）
 MOCK_VIDEO_SIZE = os.environ.get("NVR_MOCK_SIZE", "320x240")
 MOCK_FPS = int(os.environ.get("NVR_MOCK_FPS", "15"))
+MOCK_VIDEO_FILE = os.environ.get("NVR_MOCK_VIDEO_FILE") or str(
+    Path(__file__).resolve().parent / "mock_assets" / "vtest.mp4"
+)
 
 # 流/回放鉴权 URL 有效期（秒，目标）
 STREAM_URL_TTL_SEC = int(os.environ.get("NVR_STREAM_URL_TTL", "300"))
