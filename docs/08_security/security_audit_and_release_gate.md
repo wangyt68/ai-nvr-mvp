@@ -346,6 +346,17 @@ bash deploy/install-systemd.sh && systemctl start ai-nvr.target
 
 **四、最终结论**：安全侧判定为 **有条件放行** —— 控制面认证/RBAC/数据归属/二次确认/注入护栏与媒体面签名/令牌校验均已由 302 passed、4518 请求 0 个 5xx、22/22 负向用例、H1~H9/C1~C6 矩阵、浏览器全流程实测闭环；SEC-01/02/03/09 对应的 P0 全满足、权限偏差项已关闭，SEC-02 不可逆泄露风险已收口。**放行条件不变**：上述 3 类未闭环项完成 + 正式仓库 `git add -A -n` 无密钥；**未通过前不得执行生产上线**，开源 push 在 `git add -A -n` 无密钥后可放行。监控项与 P1/P2 剩余项按 §6.2 五 跟踪（dev 回落按 team-lead 规格保留、SEC-07/08、clips 措辞、限流器单进程、轮换流程文档）。
 
+### 6.4 后续闭环更新：第 12 条与 C 组第 13 条（team-lead 实测，2026-12-30）
+
+**一、第 12 条（正式仓库 `git add -A -n`）已闭环**：正式 `git init` 后执行 `git add -A -n` 共 240 文件，10 类敏感文件（`.env`、`*.key`、`backend/.jwt_secret`、`*.db*`、`logs/`、`dev_media/`、`data/` 等）全部 `check-ignore` IGNORED，随后提交 `2f3a17e` 与 `aff6575` 推送至 `origin/main`。
+
+**二、C 组第 13 条（prod 严格模式真实 RTSP 出图）已用模拟 RTSP/ONVIF 设备闭环**：新增 `scripts/mock_onvif_rtsp.py`（纯标准库 + ffmpeg，RTSP/1.0 over TCP + H.264 RTP Single NAL/FU-A + ONVIF SOAP，双路 `/stream1`、`/stream2` 源自 `vtest.mp4` 错峰 0s/7s），扩展 `scripts/probe_onvif.py discover --xaddr`。实测证据：
+- 两路 `ffprobe -rtsp_transport tcp` 均返回 `h264,768,576,10/1`；`ffmpeg -frames:v 5 -f null -` 两路解码成功（rc=0，无 concealment 错误）。
+- ONVIF SOAP `GetServices` / `GetCapabilities` / `GetDeviceInformation` / `GetProfiles` / `GetStreamUri` 全 200，`GetStreamUri` 返回 `rtsp://127.0.0.1:8554/stream1|2`；`probe_onvif.py discover --xaddr` `found=1`；`check --ffprobe` 三项全 `ok=true`。
+- `NVR_ENV=prod` + `NVR_MEDIA_SIGN_STRICT=1` + 独立 `NVR_MEDIA_SIGN_KEY` / `NVR_GATEWAY_SERVICE_TOKEN` / `NVR_JWT_SECRET_FILE` 三进程下，`POST /api/preview/url` 签名 URL 两路各连续 3 次拉取均返回 `FLV\x01` 头（CH1 286227 B、CH2 329384 B），`ffmpeg` 解码 rc=0；`pytest -q tests --basetemp=data/pytest_tmp` **302 passed**。
+- 顺带修复实测发现的健壮性缺陷：`backend/media_daemon/stream_dist/flv.py` 的 `flv_stream_generator` 原在 ASGI 线程池同步 `read(64KB)`，客户端中途断开会挂住线程并最终耗尽线程池（表现为后续 200 OK 但 0 字节）；改为独立读取线程 + 有界队列 + 短超时 `get`，断开即 `terminate` 子进程并释放线程；同时增加 ffmpeg 提前退出 stderr 告警日志。
+- **口径说明**：本项为**模拟 RTSP/ONVIF 协议设备**（真实 H.264 RTP + SOAP 报文），已证明 prod 严格模式签名出图链路本身正确；**真实硬件摄像头**（含 ONVIF 鉴权、非 10fps/非 Baseline 码流与 networked jitter）仍留在上线前实机复验清单，与 A 组真实 Linux + systemd 7 条并列为最终实装未闭环项，不改变「有条件放行」判定与 4 项 P0 判定。
+
 ---
 
 ## 7. 检查清单

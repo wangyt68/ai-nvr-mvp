@@ -2,7 +2,7 @@
 """ONVIF / RTSP 连通性探针（上线前真机联调第一步，不改任何配置）。
 
 用法：
-  python scripts/probe_onvif.py discover [--timeout 2]
+  python scripts/probe_onvif.py discover [--timeout 2] [--xaddr http://127.0.0.1:8080/onvif/device_service]
   python scripts/probe_onvif.py check --host 192.168.1.64 --port 554 \
       [--rtsp-port 554] [--path Streaming/Channels/101] \
       [--username u --password p] [--ffprobe]
@@ -35,7 +35,8 @@ def _tcp_check(host: str, port: int, timeout: float) -> tuple[bool, str]:
 
 def cmd_discover(args: argparse.Namespace) -> int:
     from media_daemon.device_access.onvif_rtsp import probe_onvif_profile_s
-    found = probe_onvif_profile_s(timeout=args.timeout)
+    xaddrs = [args.xaddr] if args.xaddr else None
+    found = probe_onvif_profile_s(timeout=args.timeout, xaddrs=xaddrs)
     print(json.dumps({"tool": "onvif_discover", "found": len(found),
                       "devices": [{"xaddr": d.get("xaddr"), "profile": d.get("profile")}
                                   for d in found]}, ensure_ascii=False, indent=2))
@@ -83,6 +84,9 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("discover", help="WS-Discovery 探测 ONVIF Profile S 设备")
     d.add_argument("--timeout", type=float, default=2.0)
+    d.add_argument("--xaddr", default=None,
+                   help="指定 ONVIF XAddr 直接探测（如 http://127.0.0.1:8080/onvif/device_service）；"
+                        "默认仍使用 239.255.255.250:3702 组播")
     d.set_defaults(func=cmd_discover)
     c = sub.add_parser("check", help="检查单台设备的 ONVIF/RTSP 端口与可选 ffprobe 取流")
     c.add_argument("--host", required=True)

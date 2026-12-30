@@ -5,12 +5,17 @@
 """
 from __future__ import annotations
 
+import logging
+import queue
 import subprocess
+import threading
 from collections.abc import Iterator
 
 from media_daemon import config
 from media_daemon.device_access.base import ChannelState
 from media_daemon.device_access.mock_source import mock_video_input
+
+logger = logging.getLogger(__name__)
 
 
 def build_flv_command(channel: ChannelState, *, mock: bool = False) -> list[str]:
@@ -43,19 +48,62 @@ def build_flv_command(channel: ChannelState, *, mock: bool = False) -> list[str]
 
 def flv_stream_generator(channel: ChannelState, *, mock: bool = False,
                          chunk_size: int = 64 * 1024) -> Iterator[bytes]:
-    """按块产出 FLV 字节流；客户端断开时终止 ffmpeg 子进程，避免僵尸进程。"""
+    """按块产出 FLV 字节流；客户端断开时终止 ffmpeg 子进程，避免僵尸进程。
+
+    读取放在独立线程 + 有界队列：ASGI 线程仅做短超时 get，客户端断开时
+    finally 会立刻 terminate 子进程并释放阻塞在 stdout.read() 的读取线程，
+    避免长连接/中途断开耗尽 Starlette 的 anyio 线程池。
+    """
     cmd = build_flv_command(channel, mock=mock)
     proc = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0
     )
+    chunks: queue.Queue[bytes | None] = queue.Queue(maxsize=8)
+    stop = threading.Event()
+
+    def _reader() -> None:
+        try:
+            assert proc.stdout is not None
+            while not stop.is_set():
+                chunk = proc.stdout.read(chunk_size)
+                if not chunk:
+                    break
+                while not stop.is_set():
+                    try:
+                        chunks.put(chunk, timeout=0.2)
+                        break
+                    except queue.Full:
+                        continue
+        except OSError:
+            pass
+        finally:
+            if not stop.is_set():
+                try:
+                    chunks.put_nowait(None)
+                except queue.Full:
+                    pass
+
+    reader = threading.Thread(target=_reader, daemon=True,
+                              name=f"flv-reader-{channel.channel_id}")
+    reader.start()
     try:
-        assert proc.stdout is not None
         while True:
-            chunk = proc.stdout.read(chunk_size)
-            if not chunk:
+            try:
+                chunk = chunks.get(timeout=0.2)
+            except queue.Empty:
+                if stop.is_set():
+                    break
+                continue
+            if chunk is None:
                 break
             yield chunk
+        if proc.poll() is not None and proc.poll() != 0 and proc.stderr:
+            err = proc.stderr.read(2048).decode("utf-8", "replace").strip()
+            if err:
+                logger.warning("FLV 转发提前退出 channel=%s rc=%s: %s",
+                               channel.channel_id, proc.returncode, err[-500:])
     finally:
+        stop.set()
         if proc.poll() is None:
             proc.terminate()
             try:
@@ -63,8 +111,9 @@ def flv_stream_generator(channel: ChannelState, *, mock: bool = False,
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=1)
-        if proc.stdout:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass

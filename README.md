@@ -55,6 +55,20 @@ bash scripts/backup.sh && bash scripts/restore.sh <backup.db> [--target <db>] [-
 
 > Windows 下若默认 `python` 缺少后端依赖，可显式指定解释器：`PYTHON=/c/Python314/python bash scripts/start-dev.sh`。
 
+### 模拟 RTSP / ONVIF 设备（协议联调，无需真实摄像头）
+
+`scripts/mock_onvif_rtsp.py` 用纯标准库 + 系统 ffmpeg 启动 2 路模拟 IPC，走**真实 RTSP/1.0 over TCP（H.264 RTP）与 ONVIF SOAP** 协议，默认端口 `8554`（`/stream1`、`/stream2`）与 `8080`（`/onvif/device_service`），画面取自 `vtest.mp4` 并错峰 0s / 7s：
+
+```bash
+python scripts/mock_onvif_rtsp.py                              # 启动两路模拟 IPC
+python scripts/mock_onvif_rtsp.py --configure-db               # 将 dev 库两通道 URL 指向模拟 RTSP（自动备份原值）
+python scripts/probe_onvif.py discover --xaddr http://127.0.0.1:8080/onvif/device_service
+python scripts/probe_onvif.py check --host 127.0.0.1 --http-port 8080 --rtsp-port 8554 --path stream1 --ffprobe
+python scripts/mock_onvif_rtsp.py --reset-db                   # 还原 --configure-db 前的通道 URL
+```
+
+配合 `NVR_ENV=prod` + `NVR_MEDIA_SIGN_STRICT=1` 可完整复验「真实 RTSP → 签名 HTTP-FLV → 浏览器/ffmpeg 出图」链路。仅限受信任的本机/隔离网络，不含鉴权与 TLS，禁止暴露公网。
+
 ## 使用方式
 
 1. **受控对话**：输入「开启 1 号通道的布防规则」→ 中风险确认卡展示前后差异 → 确认执行 → 回执卡可「撤销上一步」。
@@ -81,8 +95,8 @@ sudo systemctl enable --now ai-nvr-backup.timer   # 每日 02:15 备份，保留
 
 - 只对外暴露 `8000`；`8001` / `8002` 仅绑定 `127.0.0.1`，禁止公网监听、端口映射或反向代理外放。
 - 必须显式配置独立于 JWT 密钥的 `NVR_GATEWAY_SERVICE_TOKEN`（非 dev/test 缺失时启动期 fail-fast）、三进程同值的 `NVR_MEDIA_SIGN_KEY` 与 `NVR_MEDIA_SIGN_STRICT=1`；可用 `NVR_CORS_ORIGINS` 收紧浏览器来源。轮换密钥/令牌须同步重启三进程。
-- 预览依赖真实 RTSP/ONVIF 视频源：dev 演示的 `vtest.mp4` 模拟流仅用于本地体验，生产接入真实摄像头后需复验严格模式出图。
-- 完整安全复核与放行门禁见 `docs/08_security/security_audit_and_release_gate.md`（结论：**有条件放行**，未闭环项含真实 systemd 主机实装与真实设备 RTSP 出图复验）。
+- 预览依赖真实 RTSP/ONVIF 视频源：dev 演示的 `vtest.mp4` 模拟流仅用于本地体验；无摄像头时可用 `scripts/mock_onvif_rtsp.py` 走真实 RTSP/ONVIF 协议链，生产仍需接入真实摄像头并复验严格模式出图。
+- 完整安全复核与放行门禁见 `docs/08_security/security_audit_and_release_gate.md`（结论：**有条件放行**，未闭环项含真实 systemd 主机实装与真实硬件摄像头验证）。
 
 ## 实测验证
 
@@ -97,7 +111,7 @@ sudo systemctl enable --now ai-nvr-backup.timer   # 每日 02:15 备份，保留
 backend/     media_daemon / nvr_api / ai_agent / shared / mock_assets(vtest.mp4)
 frontend/    Vue3 + Element Plus + flv.js
 sql/         database.sql（建表与种子）
-scripts/     start-dev / stop-dev / e2e_smoke / load_test / backup / restore / probe_onvif
+scripts/     start-dev / stop-dev / e2e_smoke / load_test / backup / restore / probe_onvif / mock_onvif_rtsp
 deploy/      systemd 单元与 install-systemd.sh
 docs/        screenshots/、06_development/、08_security/
 tests/       api/、unit/、security/
@@ -106,6 +120,6 @@ tests/       api/、unit/、security/
 ## 已知边界
 
 - 语义检索是词典 + 关键词 + 时间解析的轻量实现，非向量/embedding 检索。
-- dev 演示视频为 `vtest.mp4` 模拟源；真实摄像头需通过 ONVIF 探测与 RTSP 接入。
-- `NVR_ENV=prod` 若搭配占位 RTSP 地址，预览流无首帧；须在真实设备环境复验。
+- dev 演示视频为 `vtest.mp4` 模拟源；如需协议级联调，可用 `scripts/mock_onvif_rtsp.py` 提供模拟 RTSP/ONVIF IPC，真实摄像头仍需通过 ONVIF 探测与 RTSP 接入。
+- `NVR_ENV=prod` 搭配占位 RTSP 地址时预览流无首帧；已用模拟 RTSP 设备验证严格模式出图，真实硬件设备仍建议上线前复验。
 - systemd 部署脚本已完成沙箱演练，尚未在真实 Linux + systemd 主机实测。
