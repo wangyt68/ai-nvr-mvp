@@ -17,7 +17,7 @@
 | 角色 | admin / operator / guest；数据库重算 RBAC + 通道级数据范围 |
 | 高价值操作 | 审计导出、规则回滚、高危 GUI 入口（5 个高危工具）、片段下载链接、内部控制动作 |
 | 密钥/敏感文件 | `.env`、`.audit_hmac.key`（审计哈希链）、`backend/.jwt_secret`（JWT HS256 签名）、`backend/nvr.db`、`dev_media/`、`data/audit_anchors/anchors.jsonl` |
-| 部署 | `deploy/systemd/*.service` 与 `systemd/*.service` 均 `--host 127.0.0.1`、`--workers 1` |
+| 部署 | 现行 `deploy/systemd/*.service` 均 `--host 127.0.0.1`、`--workers 1`；审计报告时可同时见到早期原型 `systemd/*.service`，该目录已在 v0.1.0 开源整理时移除 |
 
 **环境注记**：接手时 8000/8001/8002 均无监听（`curl` 000、`netstat` 无 LISTENING、`tasklist` 无 python 进程），`logs/*.pid` 仅有残留 PID。为完成实测，用 `bash scripts/start-dev.sh` 拉起后进程被工具进程组回收，改为三个 `uvicorn` 前台后台任务常驻，随后 `/healthz` 三端口均 200。此环境差异已同步主理人。
 

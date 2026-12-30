@@ -1,5 +1,9 @@
 # AI-NVR MVP
 
+[![CI](https://github.com/wangyt68/ai-nvr-mvp/actions/workflows/ci.yml/badge.svg)](https://github.com/wangyt68/ai-nvr-mvp/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](backend/requirements.txt)
+
 > 在传统 NVR（实时预览、录像、回放、告警、权限）之上叠加**受控 AI Agent**：用一句话查询状态或操作设备。所有写操作经 Tool Gateway 唯一裁决，可预览差异、可确认、可撤销、全链路可审计。
 
 ## 效果预览
@@ -35,7 +39,7 @@
 
 ```bash
 python -m pip install -r backend/requirements.txt
-cd frontend && npm install && npm run build && cd ..
+cd frontend && npm ci && npm run build && cd ..
 cp .env.example .env          # 可选：配置大模型；首次启动 bootstrap 写入管理员 argon2id 口令
 bash scripts/start-dev.sh     # 初始化 SQLite + 启动三进程（8000 / 8001 / 8002）
 ```
@@ -100,6 +104,8 @@ sudo systemctl enable --now ai-nvr-backup.timer   # 每日 02:15 备份，保留
 
 ## 实测验证
 
+> 以下为 `v0.1.0` 发布基线的实机结果；日常回归以 GitHub Actions CI 徽章为准。
+
 - `pytest -q tests`：**302 passed**
 - `scripts/e2e_smoke.py`：**32 passed / 0 failed**
 - 真实三进程严格模式压测：**4518 请求、0 个 5xx**（常规 2297 全 200；`--include-agent` 2221 中 711 个 403 均属预期限流，阈值未放宽）
@@ -113,9 +119,17 @@ frontend/    Vue3 + Element Plus + flv.js
 sql/         database.sql（建表与种子）
 scripts/     start-dev / stop-dev / e2e_smoke / load_test / backup / restore / probe_onvif / mock_onvif_rtsp
 deploy/      systemd 单元与 install-systemd.sh
-docs/        screenshots/、06_development/、08_security/
+docs/        screenshots/、06_development/、08_security/、releases/
 tests/       api/、unit/、security/
+.github/     workflows/ci.yml、ISSUE_TEMPLATE/、PULL_REQUEST_TEMPLATE.md
 ```
+
+## 开源与贡献
+
+- 许可：**Apache-2.0**（见 [`LICENSE`](LICENSE) 与 [`NOTICE`](NOTICE)）；第三方素材与依赖声明见 `NOTICE`。
+- 参与开发：见 [`CONTRIBUTING.md`](CONTRIBUTING.md)，含开发环境、三条设计铁律与提交前检查清单。
+- 安全漏洞：**请勿开公开 Issue**，按 [`SECURITY.md`](SECURITY.md) 私下报告；部署安全基线与放行门禁见 [`docs/08_security/security_audit_and_release_gate.md`](docs/08_security/security_audit_and_release_gate.md)。
+- 社区规范：[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)；版本变更：[`CHANGELOG.md`](CHANGELOG.md)；首个版本说明：[`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md)。
 
 ## 已知边界
 

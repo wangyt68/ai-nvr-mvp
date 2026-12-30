@@ -1,0 +1,16 @@
+AI-NVR MVP
+Copyright 2026 AI-NVR contributors
+
+This product includes software developed by the AI-NVR contributors and is
+licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party assets and dependencies
+-----------------------------------
+- backend/media_daemon/mock_assets/vtest.mp4 is a bundled test/demo video used
+  only by the local demo stream and scripts/mock_onvif_rtsp.py. Its provenance
+  and redistribution terms must be confirmed before any commercial or public
+  redistribution; if in doubt, replace it with a self-generated test pattern
+  (for example, ffmpeg testsrc) or remove it from the distribution.
+- Runtime dependencies (Python packages in backend/requirements.txt and npm
+  packages in frontend/package.json) remain under their respective licenses.
+  See the corresponding upstream projects for license texts.
