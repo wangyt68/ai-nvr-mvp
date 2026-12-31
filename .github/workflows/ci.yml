@@ -79,6 +79,41 @@ jobs:
       - name: Run E2E smoke
         run: PYTHONPATH=backend python scripts/e2e_smoke.py
 
+  agent-guard:
+    name: Agent guard (independent package)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-guard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install and test
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[test]"
+          python -m pytest -q tests
+      - name: Adversarial demo
+        run: python -m agent_guard.cli --guard-dir "$RUNNER_TEMP/guard-demo" demo
+
+  docker:
+    name: Docker build & compose config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate compose files
+        run: docker compose config -q
+      - name: Validate prod compose overlay
+        env:
+          NVR_GATEWAY_SERVICE_TOKEN: ci-service-token
+          NVR_MEDIA_SIGN_KEY: ci-media-sign-key
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+      - name: Build image
+        run: docker build -t ai-nvr:ci .
+
   hygiene:
     name: Repository hygiene
     runs-on: ubuntu-latest
@@ -87,7 +122,7 @@ jobs:
       - name: Shell syntax check
         run: bash -n scripts/*.sh deploy/*.sh
       - name: Python syntax check
-        run: python -m compileall -q backend scripts tests
+        run: python -m compileall -q backend scripts tests agent-guard
       - name: Block secrets and runtime artifacts
         run: |
           set -e
