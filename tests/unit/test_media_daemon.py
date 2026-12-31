@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -17,6 +18,12 @@ from media_daemon.recorder import (
 )
 from media_daemon.device_access import ChannelState, HeartbeatRegistry
 
+# 依赖真实 ffmpeg/ffprobe 的用例：环境缺少二进制时跳过而非失败（CI 已显式安装 ffmpeg）
+_NEED_FFMPEG = pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="需要 ffmpeg/ffprobe 可执行文件",
+)
+
 
 def test_build_copy_command_never_reencodes():
     cmd = build_copy_command(["-f", "mpegts", "-i", "pipe:0"], "seg_%04d.mp4", 2)
@@ -27,6 +34,7 @@ def test_build_copy_command_never_reencodes():
         assert forbidden not in cmd
 
 
+@_NEED_FFMPEG
 def test_ffmpeg_mock_source_generates_copy_remuxed_mp4_segments(tmp_path):
     segs = record_mock_segments(901, duration_sec=6.0, segment_sec=2, out_dir=tmp_path)
     assert len(segs) >= 2
@@ -42,6 +50,7 @@ def test_ffmpeg_mock_source_generates_copy_remuxed_mp4_segments(tmp_path):
         assert "h264" in probe.stdout  # 主码流直拷，未重编码为其他编码
 
 
+@_NEED_FFMPEG
 def test_index_and_playback_and_snapshot(tmp_path):
     # record_mock_segments 写入 tmp_path（测试隔离，不污染真实媒体目录）；
     # 索引/回放/抓图通过 channel_dir 覆盖定位到 tmp_path
@@ -244,6 +253,7 @@ def test_control_set_all_off_stops_recording_and_blocks_auto_restart(tmp_path, m
     assert res2["ok"] is True and res2["stopped"] == []
 
 
+@_NEED_FFMPEG
 def test_control_set_policy_sync_and_payload_tolerance(tmp_path, monkeypatch):
     svc = _service_for(tmp_path, monkeypatch)
     # 非预期 payload 形态不得抛错（容错为空 → 按缺省全部通道处理）

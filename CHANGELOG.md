@@ -8,6 +8,7 @@
 - GitHub Actions `Release` 工作流：推送 `v*` 标签（或手动触发指定标签）自动创建 GitHub Release，正文取自 `docs/releases/<tag>.md`，缺失时回退自动生成；已存在则跳过。
 
 ### Fixed
+- CI 后端与 E2E 作业显式安装 `ffmpeg`（GitHub `ubuntu-latest` 镜像不再预装），修复 3 条依赖 `ffmpeg/ffprobe` 的单测在 CI 上 `FileNotFoundError`；对应单测补充 `skipif`，本地缺少二进制时跳过而非失败。
 - `verify-contracts.py` 路由断言兼容 FastAPI 0.170+ 的惰性 `_IncludedRouter` 路由包装（CI 用最新依赖时误报路由未挂载）。
 - `agent-guard` 测试依赖补齐 `httpx`（`TestClient` 运行本地服务边界测试所需），修复隔离环境测试失败。
 
