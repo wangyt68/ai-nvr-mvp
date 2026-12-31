@@ -11,6 +11,22 @@ BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 
 
+def _collect_route_paths(routes, out: set[str] | None = None) -> set[str]:
+    """收集已挂载路由路径，兼容 FastAPI 0.170+ 的 `_IncludedRouter` 惰性嵌套结构。"""
+    out = set() if out is None else out
+    for route in routes:
+        path = getattr(route, "path", None)
+        if isinstance(path, str):
+            out.add(path)
+        nested = getattr(route, "routes", None)
+        if not nested:
+            original = getattr(route, "original_router", None)
+            nested = getattr(original, "routes", None) if original is not None else None
+        if nested:
+            _collect_route_paths(nested, out)
+    return out
+
+
 def main() -> int:
     errors: list[str] = []
     checks: list[str] = []
@@ -66,7 +82,7 @@ def main() -> int:
         tabs = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"device_channels", "events_v2", "evidence_packs"} <= tabs
     nvr_app = importlib.import_module("nvr_api.main").app
-    route_paths = {getattr(r, "path", "") for r in nvr_app.routes}
+    route_paths = _collect_route_paths(nvr_app.routes)
     assert {"/api/evidence/cameras", "/api/evidence/events/ingest",
             "/api/incidents", "/api/rules/{kind}/{channel_id}/versions",
             "/api/skills"} <= route_paths

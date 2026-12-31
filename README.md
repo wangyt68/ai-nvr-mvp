@@ -156,7 +156,7 @@ agent-guard/ 独立可发布的 Agent 写操作护栏包（签名 diff / 快照�
 backend/     shared/evidence_schema.py、shared/schemas/evidence_tools.py、nvr_api/evidence/、media_daemon/device_access/gb28181.py
 docs/        screenshots/、06_development/、08_security/（含 real_host_checklist.md）、support-matrix.md、releases/
 tests/       api/、unit/、security/
-.github/     workflows/ci.yml、ISSUE_TEMPLATE/、PULL_REQUEST_TEMPLATE.md
+.github/     workflows/ci.yml、workflows/release.yml、ISSUE_TEMPLATE/、PULL_REQUEST_TEMPLATE.md
 ```
 
 ## 开源与贡献
@@ -165,6 +165,7 @@ tests/       api/、unit/、security/
 - 参与开发：见 [`CONTRIBUTING.md`](CONTRIBUTING.md)，含开发环境、三条设计铁律与提交前检查清单。
 - 安全漏洞：**请勿开公开 Issue**，按 [`SECURITY.md`](SECURITY.md) 私下报告；部署安全基线与放行门禁见 [`docs/08_security/security_audit_and_release_gate.md`](docs/08_security/security_audit_and_release_gate.md)。
 - 社区规范：[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)；版本变更：[`CHANGELOG.md`](CHANGELOG.md)；版本说明：[`docs/releases/v0.2.0.md`](docs/releases/v0.2.0.md)、[`docs/releases/v0.1.0.md`](docs/releases/v0.1.0.md)。
+- 发布流程：更新 `CHANGELOG.md` 并新增 `docs/releases/<tag>.md` 后推送 `v*` 标签，`Release` 工作流会自动创建 GitHub Release；也可在 Actions 页手动触发为已有标签补建。
 - 设备与协议支持矩阵：[`docs/support-matrix.md`](docs/support-matrix.md)（矩阵内可写、矩阵外只读）。
 - 独立护栏包：`agent-guard/` 可将写操作裁决能力挂到任意 MCP server 或 REST 系统；本地确认面仅接受本机 Host + `X-Guard-Token`（guard-dir 下 `0600` 的 `.service_token`），并拒绝浏览器来源调用，详见 [`agent-guard/README.md`](agent-guard/README.md)。
 - **无硬件可复现基准**：`python scripts/seed_benchmark_events.py --with-packs && python scripts/benchmark_evidence.py --output docs/benchmarks/latest.md`。注入 2 路 × 24h 合成标注集（`rtsp_mock` / `bench-` 前缀，幂等），只读统计误报/路/天、检索延迟、证据包哈希可验率并验审计链；**合成数据仅复现评测链路，不代表真实摄像头检出率**。真实设备复验按 `docs/support-matrix.md` 与 `real_host_checklist.md` 由部署方执行，不阻塞本地与开源使用。

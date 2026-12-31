@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Added
+- GitHub Actions `Release` 工作流：推送 `v*` 标签（或手动触发指定标签）自动创建 GitHub Release，正文取自 `docs/releases/<tag>.md`，缺失时回退自动生成；已存在则跳过。
+
+### Fixed
+- `verify-contracts.py` 路由断言兼容 FastAPI 0.170+ 的惰性 `_IncludedRouter` 路由包装（CI 用最新依赖时误报路由未挂载）。
+- `agent-guard` 测试依赖补齐 `httpx`（`TestClient` 运行本地服务边界测试所需），修复隔离环境测试失败。
+
 ## [0.2.0] - 2027-01-01
 
 > 定位：**本地可完整体验与评估的公开版本**；生产上线仍需按 `docs/08_security/real_host_checklist.md` 在真实主机与摄像头复验。
