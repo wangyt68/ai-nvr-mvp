@@ -37,7 +37,21 @@ jobs:
       - name: Contract checks
         run: PYTHONPATH=backend python scripts/verify-contracts.py
       - name: Unit, API and security tests
-        run: PYTHONPATH=backend python -m pytest -q tests
+        run: |
+          set -o pipefail
+          PYTHONPATH=backend python -m pytest -q tests --tb=short -rf 2>&1 | tee pytest-output.txt
+      - name: Surface pytest failures
+        if: failure()
+        run: |
+          grep -E '^(FAILED|ERROR) ' pytest-output.txt | head -30 | while IFS= read -r line; do
+            echo "::error title=pytest::${line}"
+          done || true
+          {
+            echo '### pytest failure tail'
+            echo '```'
+            tail -n 60 pytest-output.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   frontend:
     name: Frontend (typecheck + build)
