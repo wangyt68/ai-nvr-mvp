@@ -1,0 +1,37 @@
+# 声明式工具表：静态风险分级，模型输出无法自行降低。
+# 核心抽象与具体设备无关：resource / action / field diff / snapshot。
+
+[[tools]]
+name = "feature_toggle.set"
+risk = "medium"
+undoable = true
+capability = "config.write"
+confirm_phrase = "确认执行"
+description = "切换功能开关（可撤销）"
+
+[tools.params]
+resource = {type = "string", required = true}
+enabled = {type = "boolean", required = true}
+
+[[tools]]
+name = "policy.update"
+risk = "medium"
+undoable = true
+capability = "config.write"
+confirm_phrase = "确认执行"
+description = "更新策略字段（可撤销）"
+
+[tools.params]
+resource = {type = "string", required = true}
+mode = {type = "string", required = true}
+retention_days = {type = "integer", required = false}
+
+[[tools]]
+name = "file.delete"
+risk = "high"
+undoable = false
+capability = "admin.destructive"
+description = "删除资源（高危：需带外二次认证，不进模型上下文）"
+
+[tools.params]
+resource = {type = "string", required = true}
