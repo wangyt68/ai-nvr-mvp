@@ -1,0 +1,81 @@
+# 生产加固覆盖（与 docker-compose.yml 叠加使用）：
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# 前置条件：先在宿主机 nvr_keys 卷预置 0600 的 .jwt_secret / .audit_hmac.key；
+#          显式注入 NVR_GATEWAY_SERVICE_TOKEN、NVR_MEDIA_SIGN_KEY（缺失则 compose 直接报错 fail-fast）。
+# 注意：仍不替代真实 Linux + systemd 主机实装清单（docs/08_security/real_host_checklist.md）。
+x-prod-hardening: &prod-hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp"]
+  shm_size: 256mb
+
+services:
+  init:
+    profiles: ["never-start-in-prod"]
+
+  mock_onvif:
+    profiles: ["never-start-in-prod"]
+
+  media_daemon:
+    <<: *prod-hardening
+    # prod 不启动 init / mock_onvif（见 profiles），清除基础编排对它们的依赖
+    depends_on: !reset {}
+    environment:
+      NVR_ENV: prod
+      NVR_MEDIA_SIGN_STRICT: "1"
+      NVR_DB: /data/nvr.db
+      NVR_MEDIA_DIR: /data/media
+      NVR_API_URL: http://nvr_api:8000
+      NVR_MEDIA_URL: http://media_daemon:8001
+      NVR_MEDIA_PUBLIC_URL: http://127.0.0.1:8001
+      NVR_AI_URL: http://ai_agent:8002
+      NVR_LLM_PROVIDER: ${NVR_LLM_PROVIDER:-none}
+      NVR_AUDIT_HMAC_KEY_FILE: /keys/.audit_hmac.key
+      NVR_JWT_SECRET_FILE: /keys/.jwt_secret
+      NVR_MEDIA_SIGN_KEY: ${NVR_MEDIA_SIGN_KEY:?must set independent NVR_MEDIA_SIGN_KEY}
+      NVR_GATEWAY_SERVICE_TOKEN: ${NVR_GATEWAY_SERVICE_TOKEN:?must set independent NVR_GATEWAY_SERVICE_TOKEN}
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  nvr_api:
+    <<: *prod-hardening
+    # 仅依赖仍启用的两个进程；init 与 mock_onvif 在 prod 被禁用
+    depends_on: !reset
+      media_daemon:
+        condition: service_started
+      ai_agent:
+        condition: service_started
+    environment:
+      NVR_ENV: prod
+      NVR_MEDIA_SIGN_STRICT: "1"
+      NVR_DB: /data/nvr.db
+      NVR_MEDIA_DIR: /data/media
+      NVR_API_URL: http://nvr_api:8000
+      NVR_MEDIA_URL: http://media_daemon:8001
+      NVR_MEDIA_PUBLIC_URL: http://127.0.0.1:8001
+      NVR_AI_URL: http://ai_agent:8002
+      NVR_LLM_PROVIDER: ${NVR_LLM_PROVIDER:-none}
+      NVR_AUDIT_HMAC_KEY_FILE: /keys/.audit_hmac.key
+      NVR_JWT_SECRET_FILE: /keys/.jwt_secret
+      NVR_MEDIA_SIGN_KEY: ${NVR_MEDIA_SIGN_KEY:?must set independent NVR_MEDIA_SIGN_KEY}
+      NVR_GATEWAY_SERVICE_TOKEN: ${NVR_GATEWAY_SERVICE_TOKEN:?must set independent NVR_GATEWAY_SERVICE_TOKEN}
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  ai_agent:
+    <<: *prod-hardening
+    depends_on: !reset {}
+    environment:
+      NVR_ENV: prod
+      NVR_DB: /data/nvr.db
+      NVR_MEDIA_DIR: /data/media
+      NVR_API_URL: http://nvr_api:8000
+      NVR_MEDIA_URL: http://media_daemon:8001
+      NVR_AI_URL: http://ai_agent:8002
+      NVR_LLM_PROVIDER: ${NVR_LLM_PROVIDER:-none}
+      NVR_AUDIT_HMAC_KEY_FILE: /keys/.audit_hmac.key
+      NVR_JWT_SECRET_FILE: /keys/.jwt_secret
+      NVR_MEDIA_SIGN_KEY: ${NVR_MEDIA_SIGN_KEY:?must set independent NVR_MEDIA_SIGN_KEY}
+      NVR_GATEWAY_SERVICE_TOKEN: ${NVR_GATEWAY_SERVICE_TOKEN:?must set independent NVR_GATEWAY_SERVICE_TOKEN}
+    ports: []

@@ -20,7 +20,13 @@ DEFAULT_AI_URL = "http://127.0.0.1:8002"
 
 
 def media_url() -> str:
+    """容器内服务端调用 media_daemon 的地址（compose 下为服务名）。"""
     return os.environ.get("NVR_MEDIA_URL", DEFAULT_MEDIA_URL).rstrip("/")
+
+
+def media_public_url() -> str:
+    """返回给浏览器的签名媒体地址；未配置时回退 media_url，保持本地单进程行为不变。"""
+    return os.environ.get("NVR_MEDIA_PUBLIC_URL") or media_url()
 
 
 def ai_url() -> str:
@@ -85,7 +91,7 @@ def sign_url(path: str, *, user_id: int, session_id: str,
         from nvr_api.auth.tokens import load_jwt_secret
         load_jwt_secret()
     sig = sign_path(path, user_id, session_id, exp)
-    url = f"{media_url()}{path}?exp={exp}&uid={user_id}&sid={session_id}&sig={sig}"
+    url = f"{media_public_url()}{path}?exp={exp}&uid={user_id}&sid={session_id}&sig={sig}"
     return url, exp * 1000
 
 

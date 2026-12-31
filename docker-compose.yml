@@ -1,0 +1,101 @@
+# 本地零硬件一键栈：模拟 RTSP/ONVIF 双路 IPC + 三进程 + 同源前端
+# 用法：docker compose up --build -d
+#      打开 http://127.0.0.1:8000/，admin / Admin@12345（dev 示例口令）
+#      停止：docker compose down
+# 安全边界：8000/8001/8554/8080 仅绑定宿主机 127.0.0.1；8002 不对外映射。
+x-build: &build
+  context: .
+  args:
+    REGISTRY: ${DOCKER_REGISTRY:-docker.io/library}
+
+x-common-env: &common-env
+  NVR_ENV: dev
+  NVR_DB: /data/nvr.db
+  NVR_MEDIA_DIR: /data/media
+  NVR_API_URL: http://nvr_api:8000
+  NVR_MEDIA_URL: http://media_daemon:8001
+  NVR_MEDIA_PUBLIC_URL: http://127.0.0.1:8001
+  NVR_AI_URL: http://ai_agent:8002
+  NVR_LLM_PROVIDER: none
+  NVR_AUDIT_HMAC_KEY_FILE: /keys/.audit_hmac.key
+  NVR_JWT_SECRET_FILE: /keys/.jwt_secret
+  NVR_MEDIA_SIGN_KEY: ${NVR_MEDIA_SIGN_KEY:-dev-only-compose-media-sign-key}
+  NVR_GATEWAY_SERVICE_TOKEN: ${NVR_GATEWAY_SERVICE_TOKEN:-dev-only-compose-service-token}
+  NVR_BOOTSTRAP_USER: admin
+  NVR_BOOTSTRAP_PASSWORD: ${NVR_BOOTSTRAP_PASSWORD:-Admin@12345}
+
+services:
+  init:
+    build: *build
+    environment: *common-env
+    volumes:
+      - nvr_data:/data
+      - nvr_keys:/keys
+      - nvr_anchors:/anchors
+    command: ["python", "scripts/compose_init.py"]
+    restart: "no"
+
+  mock_onvif:
+    build: *build
+    command: ["python", "scripts/mock_onvif_rtsp.py", "--host", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:8554:8554"
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  media_daemon:
+    build: *build
+    environment: *common-env
+    command: ["python", "-m", "uvicorn", "media_daemon.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    volumes:
+      - nvr_data:/data
+      - nvr_keys:/keys
+      - nvr_anchors:/anchors
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      mock_onvif:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8001:8001"
+    shm_size: 256mb
+    restart: unless-stopped
+
+  nvr_api:
+    build: *build
+    environment: *common-env
+    command: ["python", "-m", "uvicorn", "nvr_api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - nvr_data:/data
+      - nvr_keys:/keys
+      - nvr_anchors:/anchors
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      media_daemon:
+        condition: service_started
+      ai_agent:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8000:8000"
+    shm_size: 256mb
+    restart: unless-stopped
+
+  ai_agent:
+    build: *build
+    environment: *common-env
+    command: ["python", "-m", "uvicorn", "ai_agent.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    volumes:
+      - nvr_data:/data
+      - nvr_keys:/keys
+      - nvr_anchors:/anchors
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    shm_size: 256mb
+    restart: unless-stopped
+
+volumes:
+  nvr_data:
+  nvr_keys:
+  nvr_anchors:
