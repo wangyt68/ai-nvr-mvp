@@ -3,11 +3,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tests.api.conftest import setup_admin
 
 DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
+# 依赖已构建的 frontend/dist（未构建时 路由不挂载，避免本地/纯后端环境误报失败；CI 会先构建前端）
+_NEED_DIST = pytest.mark.skipif(
+    not (DIST / "index.html").is_file(),
+    reason="需要先构建前端 frontend/dist（npm ci && npm run build）",
+)
 
+
+@_NEED_DIST
 def test_root_serves_frontend_index_html(client):
     r = client.get("/")
     assert r.status_code == 200
@@ -17,6 +26,7 @@ def test_root_serves_frontend_index_html(client):
     assert '"request_id"' not in r.text[:60]
 
 
+@_NEED_DIST
 def test_spa_history_fallback_serves_index(client):
     for path in ("/preview", "/playback", "/login?redirect=%2Fpreview"):
         r = client.get(path)
@@ -25,6 +35,7 @@ def test_spa_history_fallback_serves_index(client):
         assert "<title>" in r.text
 
 
+@_NEED_DIST
 def test_built_assets_are_served(client):
     html = client.get("/").text
     assert "/assets/" in html
