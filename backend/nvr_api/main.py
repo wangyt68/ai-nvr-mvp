@@ -54,6 +54,7 @@ from nvr_api.high_risk import service as high_risk_svc
 from nvr_api.metrics import service as metrics_svc
 from nvr_api.auth import service as auth_svc
 from nvr_api.auth.tokens import load_jwt_secret
+from nvr_api.api_deps import actor_of as _actor, gateway_of as _gw, rid_of as _rid
 from nvr_api.common import (
     NvrError, RATE_LIMITER, canonical_params, err, error_to_response,
     get_db_path, ok, read_conn, request_id_of, transaction,
@@ -61,12 +62,15 @@ from nvr_api.common import (
 from nvr_api.permission import rbac
 from nvr_api.tool_gateway import media_client, presenter
 from nvr_api.tool_gateway.gateway import ToolGateway
-from nvr_api.search import service as search_svc
-from nvr_api.exports import clips as clips_svc
-from nvr_api.incidents import service as incidents_svc
-from nvr_api.investigate import service as investigate_svc
-from nvr_api.rules_shadow import service as rules_shadow_svc
-from nvr_api.skills import service as skills_svc
+from nvr_api.evidence.router import router as evidence_router
+from nvr_api.routers import (
+    high_risk_sim as high_risk_sim_routes,
+    incidents as incidents_routes,
+    insights_ops as insights_ops_routes,
+    investigate as investigate_routes,
+    rules as rules_routes,
+    skills as skills_routes,
+)
 
 logger = logging.getLogger("nvr_api")
 
@@ -243,19 +247,7 @@ async def _generic_handler(request: Request, exc: Exception):
     return err(request, "INTERNAL_ERROR")
 
 
-def _actor(request: Request) -> rbac.Actor:
-    return request.state.actor
-
-
-def _rid(request: Request) -> str:
-    return request_id_of(request)
-
-
-def _gw(con, request: Request, *, source: str | None = None) -> ToolGateway:
-    return ToolGateway(
-        con, _actor(request), request_id=_rid(request),
-        source=source or getattr(request.state, "actor_type", ACTOR_HUMAN),
-    )
+# `_actor / _rid / _gw` 由 nvr_api.api_deps 提供（与拆分出的 APIRouter 模块共用同一实现）
 
 
 # ============================================================================
@@ -1683,408 +1675,16 @@ for _hr_tool in sorted(HIGH_RISK_TOOLS):
     )
 
 # ============================================================================
-# B3. 读侧运营扩展（2026-12-27）：语义检索 / 智能片段导出 / 事件卡 /
-#     只读调查 Agent / 规则版本与影子回放 / 技能包与场景记忆 / 高危只读模拟
+# B3. 读侧运营扩展（拆分至 nvr_api/routers/*，统一在此挂载；路径与契约保持不变）
 # ============================================================================
-def _as_int(value, name: str, *, minimum: int | None = None, maximum: int | None = None) -> int:
-    try:
-        v = int(value)
-    except (TypeError, ValueError):
-        raise NvrError("INVALID_PARAM", message=f"{name} 须为整数") from None
-    if minimum is not None and v < minimum:
-        raise NvrError("INVALID_PARAM", message=f"{name} 不能小于 {minimum}")
-    if maximum is not None and v > maximum:
-        raise NvrError("INVALID_PARAM", message=f"{name} 不能大于 {maximum}")
-    return v
+for _route_module in (
+    insights_ops_routes, incidents_routes, investigate_routes,
+    rules_routes, skills_routes, high_risk_sim_routes,
+):
+    app.include_router(_route_module.router)
 
-
-@app.get("/api/search", summary="读侧混合检索（事件 + 录像片段；支持自然语言时间/类型/通道）")
-def search_endpoint(request: Request, q: str = Query(..., min_length=1, max_length=128),
-                    start: int | None = Query(default=None, ge=0),
-                    end: int | None = Query(default=None, ge=0),
-                    channel_ids: str | None = Query(default=None),
-                    kinds: str | None = Query(default=None),
-                    limit: int = Query(default=20, ge=1, le=50)):
-    a = _actor(request)
-    cids = ([int(x) for x in channel_ids.split(",") if x.strip().isdigit()]
-            if channel_ids else None)
-    klist = [k.strip() for k in kinds.split(",") if k.strip() in ("event", "recording")] \
-        if kinds else None
-    with read_conn() as con:
-        res = search_svc.search(con, a, q, start=start, end=end, channel_ids=cids,
-                                kinds=klist, limit=limit)
-        return ok(request, res)
-
-
-@app.post("/api/records/smart-export", summary="智能片段导出计划（需 export 权限；只读 + 短时效下载链接）")
-def records_smart_export(request: Request, body: dict = Body(...)):
-    q = str(body.get("q") or "")[:128] or None
-    start = _as_int(body.get("start"), "start", minimum=0)
-    end = _as_int(body.get("end"), "end", minimum=1)
-    pre = _as_int(body.get("pre_sec", 5), "pre_sec", minimum=0, maximum=60)
-    post = _as_int(body.get("post_sec", 10), "post_sec", minimum=0, maximum=300)
-    gap = _as_int(body.get("merge_gap_sec", 5), "merge_gap_sec", minimum=0, maximum=60)
-    raw_ids = body.get("channel_ids")
-    cids = None
-    if isinstance(raw_ids, list) and raw_ids:
-        cids = sorted({_as_int(x, "channel_ids", minimum=1) for x in raw_ids})
-    with transaction() as con:
-        a = _actor(request)
-        res = clips_svc.smart_export(con, a, start=start, end=end, q=q, channel_ids=cids,
-                                     pre_sec=pre, post_sec=post, merge_gap_sec=gap)
-        _gw(con, request).audit(
-            action="record.smart_export", target=",".join(str(x) for x in res["channel_ids"]),
-            params={"q": q or "", "start": start, "end": end, "pre_sec": pre,
-                    "post_sec": post, "merge_gap_sec": gap, "segments": res["total"]},
-            risk_level="medium", result="success")
-        return ok(request, res)
-
-
-# ---- 洞察扩展：告警复核建议 / 每日摘要润色与推送 ----
-@app.post("/api/insights/alerts/advice", summary="告警复核建议（确定性建议 + 可选 LLM 润色）")
-def insights_alerts_advice(request: Request, body: dict = Body(...)):
-    a = _actor(request)
-    start = _as_int(body.get("start"), "start", minimum=0)
-    end = _as_int(body.get("end"), "end", minimum=1)
-    window_min = _as_int(body.get("window_min", 5), "window_min", minimum=1, maximum=120)
-    if start >= end:
-        raise NvrError("INVALID_PARAM", message="start 必须小于 end")
-    if end - start > 30 * 86400 * 1000:
-        raise NvrError("INVALID_PARAM", message="时间跨度不得超过 30 天")
-    ids = body.get("channel_ids")
-    with read_conn() as con:
-        scope = rbac.authorized_channels(con, a, CAP_PLAYBACK)
-        if ids:
-            if not isinstance(ids, list):
-                raise NvrError("INVALID_PARAM", message="channel_ids 须为数组")
-            use_ids = sorted({_as_int(x, "channel_ids", minimum=1) for x in ids})
-            illegal = sorted(set(use_ids) - scope)
-            if illegal:
-                raise NvrError("FORBIDDEN", details={"forbidden_channels": illegal})
-        else:
-            use_ids = sorted(scope)
-        evs: list[dict[str, Any]] = []
-        names: dict[int, str] = {}
-        if use_ids:
-            marks = ",".join("?" for _ in use_ids)
-            evs = [dict(r) for r in con.execute(
-                f"SELECT id, channel_id, ts, type, severity, ack_status, description "
-                f"FROM events WHERE channel_id IN ({marks}) AND ts >= ? AND ts < ? "
-                f"ORDER BY ts ASC LIMIT 5000", use_ids + [start, end]).fetchall()]
-            names = {int(r["id"]): str(r["name"]) for r in con.execute(
-                f"SELECT id, name FROM channels WHERE id IN ({marks})", use_ids).fetchall()}
-    agg = insights_svc.attach_group_advice(insights_svc.aggregate_events(
-        evs, window_ms=window_min * 60000, channel_names=names))
-    agg["window_min"] = window_min
-    agg["summary_text"] = (
-        f"共 {agg['total_events']} 条事件，按 {window_min} 分钟窗口合并为 {agg['group_count']} 组"
-        + (f"，减少 {int(round(agg['noise_reduction'] * 100))}% 重复提醒"
-           if agg["total_events"] else "") + "。")
-    template = insights_svc.render_alerts_advice_template(agg, window_min=window_min)
-    facts = insights_svc.alerts_advice_facts(agg, window_min=window_min)
-    advice = digest_svc.polish_insight("alerts", facts, template)
-    return ok(request, {
-        **agg,
-        "advice": {
-            **advice,
-            "per_group": [{"channel_id": g["channel_id"], "channel_name": g["channel_name"],
-                           "type": g["type"], "type_label": g["type_label"],
-                           "count": g["count"], "severity": g["severity"],
-                           "advice": g["advice"]} for g in agg["groups"][:20]],
-        },
-    })
-
-
-@app.post("/api/insights/daily/polish", summary="每日摘要润色并归档（确定性模板 + 可选 LLM 润色）")
-def insights_daily_polish(request: Request, body: dict = Body(default_factory=dict)):
-    date = body.get("date") if isinstance(body, dict) else None
-    with transaction() as con:
-        a = _actor(request)
-        rbac.assert_capability(a, CAP_CONFIG)
-        facts, _storage, template = digest_svc.compute_daily(con, a, date)
-        summary = digest_svc.polish_insight("daily", facts, template)
-        rec = digest_svc.upsert_digest(con, date_str=str(facts["date"]),
-                                       text=summary["text"], mode=summary["mode"], facts=facts)
-        _gw(con, request).audit(action="insight.daily.polish", target=f"date:{facts['date']}",
-                                params={"date": facts["date"], "mode": summary["mode"],
-                                        "status": summary["status"]},
-                                risk_level="low", result="success")
-        return ok(request, {"date": facts["date"], "facts": facts, "summary": summary,
-                            "record": {k: rec.get(k) for k in (
-                                "date", "summary", "mode", "pushed_at", "push_status")}})
-
-
-@app.post("/api/insights/daily/push", summary="生成并推送每日摘要（仅管理员；可选 webhook）")
-def insights_daily_push(request: Request, body: dict = Body(default_factory=dict)):
-    date = body.get("date") if isinstance(body, dict) else None
-    polish = bool(body.get("polish", True)) if isinstance(body, dict) else True
-    force = bool(body.get("force", False)) if isinstance(body, dict) else False
-    with transaction() as con:
-        a = _actor(request)
-        if not a.is_admin:
-            raise NvrError("FORBIDDEN", details={"reason": "admin_required"})
-        res = digest_svc.push_daily_digest(con, a, date_str=date, polish=polish,
-                                           force=force)
-        _gw(con, request).audit(
-            action="insight.digest.push", target=f"date:{res['date']}",
-            params={"date": res["date"], "push_status": res["push_status"],
-                    "webhook_configured": res["webhook_configured"],
-                    "manual": True, "force": force},
-            risk_level="low",
-            result="success" if res["push_status"] != "failed" else "failed")
-        return ok(request, res)
-
-
-@app.get("/api/insights/daily/history", summary="每日摘要归档历史（已生成/推送记录）")
-def insights_daily_history(request: Request, limit: int = Query(default=14, ge=1, le=60)):
-    _actor(request)
-    with read_conn() as con:
-        items = digest_svc.list_digests(con, limit=limit)
-    return ok(request, {"items": items, "total": len(items)})
-
-
-# ---- 事件卡（Incident）：证据卡 + 人工确认/驳回回写 ----
-@app.post("/api/incidents/refresh", summary="从事件派生/更新事件卡（只读派生，不改事件）")
-def incidents_refresh(request: Request, body: dict = Body(...)):
-    start = _as_int(body.get("start"), "start", minimum=0)
-    end = _as_int(body.get("end"), "end", minimum=1)
-    window_min = _as_int(body.get("window_min", 5), "window_min", minimum=1, maximum=120)
-    with transaction() as con:
-        a = _actor(request)
-        res = incidents_svc.sync_incidents(con, a, start_ms=start, end_ms=end,
-                                           window_min=window_min)
-        _gw(con, request).audit(action="incident.refresh", params={
-            "start": start, "end": end, "window_min": window_min,
-            "created": res["created"], "updated": res["updated"]},
-            risk_level="low", result="success")
-        return ok(request, res)
-
-
-@app.get("/api/incidents", summary="事件卡列表（按通道数据范围过滤）")
-def incidents_list(request: Request, status: str | None = Query(default=None),
-                   channel_ids: str | None = Query(default=None),
-                   start: int | None = Query(default=None, ge=0),
-                   end: int | None = Query(default=None, ge=0),
-                   limit: int = Query(default=50, ge=1, le=200)):
-    a = _actor(request)
-    cids = ([int(x) for x in channel_ids.split(",") if x.strip().isdigit()]
-            if channel_ids else None)
-    with read_conn() as con:
-        return ok(request, incidents_svc.list_incidents(
-            con, a, status=status, channel_ids=cids, start=start, end=end, limit=limit))
-
-
-@app.get("/api/incidents/{incident_id}", summary="事件卡详情（证据卡：事件 + 录像片段 + 置信度 + 建议）")
-def incidents_detail(request: Request, incident_id: int):
-    with read_conn() as con:
-        return ok(request, incidents_svc.get_incident(con, _actor(request), incident_id))
-
-
-@app.post("/api/incidents/{incident_id}/feedback", summary="事件卡确认/驳回并回写关联事件状态")
-def incidents_feedback(request: Request, incident_id: int, body: dict = Body(...)):
-    with transaction() as con:
-        a = _actor(request)
-        res = incidents_svc.feedback(
-            con, a, incident_id, action=str(body.get("action") or ""),
-            note=str(body.get("note") or ""))
-        _gw(con, request).audit(
-            action="incident.feedback", target=f"incident:{incident_id}",
-            params={"action": res["feedback_result"]["action"],
-                    "status": res["feedback_result"]["status"],
-                    "events_updated": res["feedback_result"]["events_updated"]},
-            risk_level="low", result="success")
-        return ok(request, res)
-
-
-# ---- 只读调查 Agent（Case 持久化） ----
-@app.post("/api/agent/investigate", summary="只读调查 Agent：规划查询步骤、调用只读工具并生成带证据的 Case")
-def agent_investigate(request: Request, body: dict = Body(...)):
-    question = str(body.get("question") or body.get("q") or "")
-    start = body.get("start")
-    end = body.get("end")
-    raw_ids = body.get("channel_ids")
-    cids = None
-    if isinstance(raw_ids, list) and raw_ids:
-        cids = sorted({_as_int(x, "channel_ids", minimum=1) for x in raw_ids})
-    s_ms = _as_int(start, "start", minimum=0) if start is not None else None
-    e_ms = _as_int(end, "end", minimum=1) if end is not None else None
-    with transaction() as con:
-        a = _actor(request)
-        gw = _gw(con, request)
-        res = investigate_svc.run_investigation(
-            con, gw, a, question=question, start=s_ms, end=e_ms, channel_ids=cids,
-            session_id=str(body.get("session_id") or ""))
-        gw.audit(action="agent.investigate", target=res["case_no"],
-                 params={"question": question[:80], "time_range": res["time_range"],
-                         "steps": len(res["steps"]), "read_only": True},
-                 risk_level="low", result="success")
-        return ok(request, res)
-
-
-@app.get("/api/agent/cases", summary="调查 Case 列表（本人；管理员可见全部）")
-def agent_cases(request: Request, limit: int = Query(default=20, ge=1, le=100)):
-    with read_conn() as con:
-        return ok(request, investigate_svc.list_cases(con, _actor(request), limit=limit))
-
-
-@app.get("/api/agent/cases/{case_no}", summary="调查 Case 详情（步骤 / 发现 / 证据）")
-def agent_case_detail(request: Request, case_no: str):
-    with read_conn() as con:
-        return ok(request, investigate_svc.get_case(con, _actor(request), case_no))
-
-
-@app.post("/api/agent/cases/{case_no}/status", summary="更新调查 Case 状态（确认/关闭）")
-def agent_case_status(request: Request, case_no: str, body: dict = Body(...)):
-    with transaction() as con:
-        res = investigate_svc.update_case_status(
-            con, _actor(request), case_no, str(body.get("action") or ""))
-        _gw(con, request).audit(action="agent.case.update", target=case_no,
-                                params={"status": res["status"]}, risk_level="low",
-                                result="success")
-        return ok(request, res)
-
-
-# ---- 规则版本 / 影子回放 / 回滚 ----
-@app.get("/api/rules/{kind}/{channel_id}/versions", summary="规则版本历史（首次访问以当前规则留基线）")
-def rule_versions(request: Request, kind: str, channel_id: int,
-                  limit: int = Query(default=20, ge=1, le=100)):
-    with transaction() as con:
-        res = rules_shadow_svc.list_versions(con, _actor(request), kind, channel_id,
-                                             limit=limit)
-        return ok(request, res)
-
-
-@app.post("/api/rules/{kind}/{channel_id}/shadow", summary="规则影子回放（候选规则 vs 当前规则，只读）")
-def rule_shadow(request: Request, kind: str, channel_id: int, body: dict = Body(...)):
-    candidate = body.get("candidate")
-    if not isinstance(candidate, dict):
-        raise NvrError("INVALID_PARAM", message="candidate 须为规则对象")
-    start = _as_int(body.get("start"), "start", minimum=0)
-    end = _as_int(body.get("end"), "end", minimum=1)
-    with transaction() as con:
-        a = _actor(request)
-        res = rules_shadow_svc.shadow_run(
-            con, a, kind, channel_id, candidate, start=start, end=end,
-            note=str(body.get("note") or ""))
-        _gw(con, request).audit(
-            action="rule.shadow.run", target=f"channel:{channel_id}",
-            params={"kind": kind, "run_id": res["run_id"], "total_events": res["total_events"],
-                    "would_trigger": res["would_trigger"], "delta_triggered": res["delta_triggered"],
-                    "delta_suppressed": res["delta_suppressed"]},
-            risk_level="low", result="success")
-        return ok(request, res)
-
-
-@app.get("/api/rules/{kind}/{channel_id}/shadow-runs", summary="规则影子回放记录")
-def rule_shadow_runs(request: Request, kind: str, channel_id: int,
-                     limit: int = Query(default=10, ge=1, le=50)):
-    with read_conn() as con:
-        return ok(request, rules_shadow_svc.list_shadow_runs(
-            con, _actor(request), kind, channel_id, limit=limit))
-
-
-@app.post("/api/rules/{kind}/{channel_id}/rollback", summary="回滚规则到指定版本（需输入「回滚」确认）")
-def rule_rollback(request: Request, kind: str, channel_id: int, body: dict = Body(...)):
-    version_id = _as_int(body.get("version_id"), "version_id", minimum=1)
-    with transaction() as con:
-        a = _actor(request)
-        res = rules_shadow_svc.rollback(
-            con, a, kind, channel_id, version_id=version_id,
-            confirm_text=str(body.get("confirm_text") or ""),
-            note=str(body.get("note") or ""))
-        sync = "ok"
-        try:
-            if kind == "event_rule":
-                media_client.control("set_rule", {"channel_ids": [channel_id],
-                                                  "rule": res["current"]})
-            else:
-                media_client.control("set_policy", {"channel_ids": [channel_id],
-                                                    "policy": res["current"]})
-        except NvrError:
-            sync = "deferred"
-        res["effective_sync"] = sync
-        _gw(con, request).audit(
-            action="rule.rollback", target=f"channel:{channel_id}",
-            params={"kind": kind, "version_id": version_id,
-                    "rolled_back_to": res["rolled_back_to"], "new_version": res["new_version"]},
-            risk_level="medium", result="success")
-        return ok(request, res)
-
-
-# ---- 技能包与场景记忆 ----
-@app.get("/api/skills", summary="场景技能包列表（周界 / 消防通道 / 值班室）")
-def skills_list(request: Request):
-    _actor(request)
-    with read_conn() as con:
-        return ok(request, skills_svc.list_packs(con))
-
-
-@app.post("/api/skills/{skill_id}/run", summary="执行场景技能包（只读巡检清单）")
-def skills_run(request: Request, skill_id: str, body: dict = Body(default_factory=dict)):
-    raw_ids = body.get("channel_ids") if isinstance(body, dict) else None
-    cids = None
-    if isinstance(raw_ids, list) and raw_ids:
-        cids = sorted({_as_int(x, "channel_ids", minimum=1) for x in raw_ids})
-    start = body.get("start") if isinstance(body, dict) else None
-    end = body.get("end") if isinstance(body, dict) else None
-    s_ms = _as_int(start, "start", minimum=0) if start is not None else None
-    e_ms = _as_int(end, "end", minimum=1) if end is not None else None
-    with transaction() as con:
-        gw = _gw(con, request)
-        res = skills_svc.run_skill(con, gw, _actor(request), skill_id,
-                                   channel_ids=cids, start=s_ms, end=e_ms)
-        gw.audit(action="skill.run", target=skill_id,
-                 params={"status": res["status"], "checks": len(res["checks"]),
-                         "channel_ids": res["channel_ids"]},
-                 risk_level="low", result="success")
-        return ok(request, res)
-
-
-@app.get("/api/skills/memory", summary="场景记忆（人工备注 + 事件卡反馈统计）")
-def skills_memory(request: Request, scene: str | None = Query(default=None),
-                  limit: int = Query(default=20, ge=1, le=100)):
-    with read_conn() as con:
-        return ok(request, skills_svc.list_memory(con, _actor(request),
-                                                  scene=scene, limit=limit))
-
-
-@app.post("/api/skills/memory", summary="新增场景记忆备注")
-def skills_memory_add(request: Request, body: dict = Body(...)):
-    raw_cid = body.get("channel_id")
-    cid = _as_int(raw_cid, "channel_id", minimum=1) if raw_cid is not None else None
-    with transaction() as con:
-        res = skills_svc.add_memory(con, _actor(request), scene=str(body.get("scene") or ""),
-                                    note=str(body.get("note") or ""), channel_id=cid)
-        _gw(con, request).audit(action="skill.memory.add", target=str(res["scene"]),
-                                params={"scene": res["scene"], "channel_id": cid},
-                                risk_level="low", result="success")
-        return ok(request, res)
-
-
-# ---- 高危只读模拟（仅 admin；不生成可执行凭据） ----
-@app.post("/api/agent/high-risk/simulate", summary="高危工具只读影响模拟（仅管理员；不生成 dry-run_token，不可执行）")
-def agent_high_risk_simulate(request: Request, body: dict = Body(...)):
-    tool = str(body.get("tool") or "")
-    params = body.get("params") if isinstance(body.get("params"), dict) else {}
-    if tool not in HIGH_RISK_TOOLS:
-        raise NvrError("INVALID_PARAM", message="仅支持 5 个高危工具的只读影响模拟",
-                       details={"tool": tool})
-    with transaction() as con:
-        a = _actor(request)
-        if not a.is_admin:
-            raise NvrError("FORBIDDEN", details={"reason": "admin_required"})
-        impact = high_risk_svc.compute_impact(con, tool, params)
-        _gw(con, request).audit(
-            action="high_risk.simulate", target=tool,
-            params={"tool": tool, "params": high_risk_svc._visible_params(tool, params)},
-            risk_level="low", result="success")
-        return ok(request, {
-            "tool": tool, "label": high_risk_svc.HIGH_RISK_LABELS.get(tool, tool),
-            "simulated": True, "executable": False,
-            "requires_confirmation": CONFIRM_TEXT_REQUIRED,
-            "impact": impact,
-            "note": "仅为只读影响模拟，未生成 dry-run_token，不可直接执行；如需执行请使用高危 GUI 入口三要素。",
-        })
+# ---- P1 证据层 REST 路由（/api/evidence/*，独立模块，统一返回体与 JWT 中间件生效） ----
+app.include_router(evidence_router)
 
 
 # ---------- 前端静态资源同源托管（MVP-02 §2.4）：frontend/dist ----------

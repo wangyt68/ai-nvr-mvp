@@ -581,4 +581,66 @@ INSERT OR IGNORE INTO system_configs (key, value, value_type, scope, description
 -- ============================================================================
 -- 10. 迁移记录占位（Alembic 管理版本；本快照等价于 migrations/0001_init + 0002_seed）
 --     实际部署以 alembic_version 表由 Alembic 自动维护，此处不手工伪造 revision
+
+-- ============================================================================
+-- 11. P1 证据层：跨设备能力协商、统一事件 Schema 与可验证据包
+--     设计原则：厂商协议差异隔离在适配器层，证据字段不可篡改，只追加。
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS device_channels (
+    channel_id        INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    source_protocol   TEXT NOT NULL CHECK (source_protocol IN ('onvif','gb28181','rtsp_mock','vendor_api')),
+    vendor_device_id  TEXT NOT NULL DEFAULT '',
+    gb28181_code      TEXT NOT NULL DEFAULT '',
+    capabilities_json TEXT NOT NULL DEFAULT '{}',
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events_v2 (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id          INTEGER NOT NULL REFERENCES channels(id) ON DELETE RESTRICT,
+    source_protocol     TEXT NOT NULL,
+    source_event_id     TEXT NOT NULL DEFAULT '',
+    raw_type            TEXT NOT NULL DEFAULT '',
+    event_type          TEXT NOT NULL,
+    raw_payload_hash    TEXT NOT NULL,
+    start_ms            INTEGER NOT NULL,
+    end_ms              INTEGER NOT NULL,
+    confidence          REAL NOT NULL DEFAULT 1.0,
+    snapshot_path       TEXT NOT NULL DEFAULT '',
+    snapshot_sha256     TEXT NOT NULL DEFAULT '',
+    evidence_pack_id    TEXT NOT NULL DEFAULT '',
+    ack_status          TEXT NOT NULL DEFAULT 'pending',
+    created_at          INTEGER NOT NULL,
+    UNIQUE(source_protocol, channel_id, source_event_id, start_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_events_v2_channel_time ON events_v2(channel_id, start_ms, end_ms);
+CREATE INDEX IF NOT EXISTS idx_events_v2_type ON events_v2(event_type);
+
+CREATE TABLE IF NOT EXISTS evidence_packs (
+    pack_id           TEXT PRIMARY KEY,
+    event_id          INTEGER NOT NULL REFERENCES events_v2(id) ON DELETE RESTRICT,
+    channel_id        INTEGER NOT NULL REFERENCES channels(id) ON DELETE RESTRICT,
+    window_start_ms   INTEGER NOT NULL,
+    window_end_ms     INTEGER NOT NULL,
+    keyframe_sha256   TEXT NOT NULL DEFAULT '',
+    clip_sha256       TEXT NOT NULL DEFAULT '',
+    facts_json        TEXT NOT NULL DEFAULT '[]',
+    provenance_json   TEXT NOT NULL DEFAULT '{}',
+    chain_hash        TEXT NOT NULL DEFAULT '',
+    created_at        INTEGER NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_events_v2_evidence_immutable BEFORE UPDATE ON events_v2
+WHEN OLD.raw_payload_hash != NEW.raw_payload_hash
+  OR OLD.event_type != NEW.event_type
+  OR OLD.start_ms != NEW.start_ms
+  OR OLD.channel_id != NEW.channel_id
+BEGIN SELECT RAISE(ABORT, 'events_v2 evidence fields are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS trg_events_v2_no_delete BEFORE DELETE ON events_v2
+BEGIN SELECT RAISE(ABORT, 'events_v2 is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_evidence_packs_no_update BEFORE UPDATE ON evidence_packs
+BEGIN SELECT RAISE(ABORT, 'evidence_packs is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS trg_evidence_packs_no_delete BEFORE DELETE ON evidence_packs
+BEGIN SELECT RAISE(ABORT, 'evidence_packs is append-only'); END;
 -- ============================================================================
